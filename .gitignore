@@ -1,0 +1,30 @@
+# =============================================================================
+# .gitignore —— Unicodex Swift SDK
+#
+# 目的：在该 SDK 作为独立子仓库 `git init` 时，避免把构建产物 / 工具缓存提交进去。
+# 仅忽略生成物，不忽略源码（Sources/）、清单（Package.swift）、测试与夹具。
+# =============================================================================
+
+# SwiftPM 构建输出目录（swift build / swift test 生成）
+.build/
+.build-*/
+
+# SwiftPM 本地缓存与解析结果
+.swiftpm/
+Package.resolved
+
+# 旧式 SwiftPM 依赖检出目录
+/Packages
+
+# Xcode 工程与工作区（如本地用 generate-xcodeproj / 打开包时生成）
+*.xcodeproj
+*.xcworkspace
+.swiftpm/xcode
+
+# Xcode 用户态与派生数据
+xcuserdata/
+DerivedData/
+*.xcuserstate
+
+# macOS 资源垃圾文件
+.DS_Store
