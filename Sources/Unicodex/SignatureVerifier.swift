@@ -415,7 +415,7 @@ enum SignatureVerifier {
         for rdn in name {
             for attr in rdn {
                 if String(describing: attr.type) == "2.5.4.3" {
-                    return attr.stringValue
+                    return String(attr.value)
                 }
             }
         }

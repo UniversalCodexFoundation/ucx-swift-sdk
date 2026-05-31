@@ -76,7 +76,7 @@ public final class UcxArchive {
         }
         let manifestBytes = try zip.readEntry("META-INF/MANIFEST.MF")
         self.manifestBytes = manifestBytes
-        self.manifest = try ManifestParser.parse(manifestBytes)
+        self.manifest = try ManifestParser.parse(Data(manifestBytes))
 
         // 4) 解析 codex.json / struct.json。
         guard zip.hasEntry("metadata/codex.json") else {

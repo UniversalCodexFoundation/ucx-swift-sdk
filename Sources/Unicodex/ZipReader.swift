@@ -81,6 +81,11 @@ struct ZipReader {
             guard let name = String(bytes: nameBytes, encoding: .utf8) else {
                 throw UcxError.invalidFormat("ZIP: non-UTF8 entry name")
             }
+            // [P0 Zip-Slip] 对每个条目名执行安全路径验证，
+            // 拒绝路径遍历、绝对路径、控制字符、Windows 保留设备名等。
+            // 参考 Rust: ucx-types/src/path_safety.rs validate_safe_relative_path()。
+            try ZipReader.validateSafePath(name)
+
             entries.append(ZipEntry(
                 name: name,
                 compressionMethod: method,
@@ -169,5 +174,95 @@ struct ZipReader {
             | (UInt32(b[o + 1]) << 8)
             | (UInt32(b[o + 2]) << 16)
             | (UInt32(b[o + 3]) << 24)
+    }
+
+    // ---- Zip-Slip 路径安全验证 ----
+
+    /// Windows 保留设备名集合（大写，不含扩展名）。
+    /// 这些名字无论大小写、无论是否带扩展名，在 Windows 上都会被解析为设备。
+    private static let windowsReservedNames: Set<String> = [
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ]
+
+    /// 验证 ZIP 条目路径是安全的相对路径，拒绝可用于 Zip-Slip 攻击的恶意路径。
+    ///
+    /// 参考 Rust 实现：ucx-types/src/path_safety.rs:97-170 validate_safe_relative_path()。
+    ///
+    /// 拒绝条件：
+    /// 1. 空字符串
+    /// 2. 包含 code < 0x20 的控制字符（含 NUL）
+    /// 3. 包含反斜杠 '\\'
+    /// 4. 以 '/' 开头（POSIX 绝对路径）
+    /// 5. 第二个字符是 ':'（Windows 驱动器前缀，如 "C:/"）
+    /// 6. 任何路径段等于 ".."（父目录遍历）
+    /// 7. 任何路径段匹配 Windows 保留设备名（大小写不敏感，带或不带扩展名）
+    /// 8. 任何路径段以 '.' 或 ' ' 结尾（单独的 "." 段允许）
+    static func validateSafePath(_ path: String) throws {
+        // 1) 空字符串。
+        guard !path.isEmpty else {
+            throw UcxError.invalidFormat("ZIP: empty entry name")
+        }
+
+        // 2) 控制字符（code < 0x20）。
+        for scalar in path.unicodeScalars {
+            if scalar.value < 0x20 {
+                throw UcxError.invalidFormat("ZIP: entry name contains control character: \(path)")
+            }
+        }
+
+        // 3) 反斜杠。
+        if path.contains("\\") {
+            throw UcxError.invalidFormat("ZIP: entry name contains backslash: \(path)")
+        }
+
+        // 4) 以 '/' 开头（POSIX 绝对路径）。
+        if path.hasPrefix("/") {
+            throw UcxError.invalidFormat("ZIP: entry name is absolute path: \(path)")
+        }
+
+        // 5) Windows 驱动器前缀（第二个字符是 ':'，第一个是 ASCII 字母）。
+        let chars = Array(path)
+        if chars.count >= 2 && chars[1] == ":" {
+            let first = chars[0]
+            if (first >= "a" && first <= "z") || (first >= "A" && first <= "Z") {
+                throw UcxError.invalidFormat("ZIP: entry name has Windows drive prefix: \(path)")
+            }
+        }
+
+        // 逐段验证（以 '/' 分割）。
+        let segments = path.split(separator: "/", omittingEmptySubsequences: false)
+        for segment in segments {
+            let seg = String(segment)
+            // 空段（连续 '//'）跳过。
+            if seg.isEmpty { continue }
+
+            // 6) 父目录遍历。
+            if seg == ".." {
+                throw UcxError.invalidFormat("ZIP: entry name contains '..': \(path)")
+            }
+
+            // 7) Windows 保留设备名（大小写不敏感）。
+            // 先尝试完整段名，再尝试去掉扩展名后的 stem。
+            let upperSeg = seg.uppercased()
+            if windowsReservedNames.contains(upperSeg) {
+                throw UcxError.invalidFormat("ZIP: entry name contains reserved device name: \(path)")
+            }
+            // 带扩展名的保留名：如 "CON.txt" -> stem "CON"。
+            if let dotIdx = upperSeg.firstIndex(of: ".") {
+                let stem = String(upperSeg[upperSeg.startIndex..<dotIdx])
+                if windowsReservedNames.contains(stem) {
+                    throw UcxError.invalidFormat("ZIP: entry name contains reserved device name: \(path)")
+                }
+            }
+
+            // 8) 段末尾的 '.' 或 ' '（单独的 "." 允许）。
+            if seg != "." {
+                if seg.hasSuffix(".") || seg.hasSuffix(" ") {
+                    throw UcxError.invalidFormat("ZIP: entry name segment ends with dot or space: \(path)")
+                }
+            }
+        }
     }
 }

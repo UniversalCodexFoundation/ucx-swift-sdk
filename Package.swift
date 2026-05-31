@@ -11,7 +11,8 @@
 // 设计取舍：
 //   - 对称加密 / Ed25519 / HMAC / SHA256 使用 Apple 官方 *swift-crypto*（Crypto 模块），
 //     它与 CryptoKit API 完全一致，但跨平台（Linux / Windows / Apple），便于在 CI 上构建。
-//   - ZIP 读取使用 *ZIPFoundation*。
+//   - ZIP 读取使用内置的纯 Swift 实现（见 Sources/Unicodex/ZipReader.swift + Inflate.swift），
+//     不依赖外部 ZIPFoundation，以避免其 CZLib shim 在 Windows MSVC 上的兼容性问题。
 //   - X.509 / DER 解析使用 Apple *swift-asn1* + *swift-certificates*（X509 模块）。
 //   - BLAKE3 使用纯 Swift 实现（见 Sources/Unicodex/Blake3.swift），不引入外部依赖，
 //     避免某些平台缺少 BLAKE3 binding 而无法构建。
@@ -35,8 +36,6 @@ let package = Package(
         .library(name: "Unicodex", targets: ["Unicodex"]),
     ],
     dependencies: [
-        // ZIP 归档读取。
-        .package(url: "https://github.com/weichsel/ZIPFoundation.git", from: "0.9.19"),
         // Apple 官方跨平台加密库（CryptoKit 等价 API）：AES.GCM / ChaChaPoly / Curve25519 / HMAC / SHA256。
         .package(url: "https://github.com/apple/swift-crypto.git", from: "3.0.0"),
         // X.509 证书解析（读取 Ed25519 SPKI 公钥与有效期）。
@@ -48,7 +47,6 @@ let package = Package(
         .target(
             name: "Unicodex",
             dependencies: [
-                .product(name: "ZIPFoundation", package: "ZIPFoundation"),
                 .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "X509", package: "swift-certificates"),
                 .product(name: "SwiftASN1", package: "swift-asn1"),

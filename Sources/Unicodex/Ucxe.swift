@@ -237,6 +237,10 @@ enum Ucxe {
     }
 
     /// 口令模式（KDF≠None）：NFC 归一化 → KDF → AEAD/CBC。
+    ///
+    /// [P1 key-zeroing] 解密完成后对派生密钥和口令字节进行 best-effort 清零，
+    /// 减少密钥材料在内存中的残留时间。使用 withUnsafeMutableBufferPointer
+    /// 绕过 Swift 优化器可能的死存储消除。
     static func decryptWithPassphrase(_ data: [UInt8], passphrase: String) throws -> [UInt8] {
         do {
             let c = try parse(data)
@@ -246,14 +250,14 @@ enum Ucxe {
 
             // 口令做 NFC 归一化后取 UTF-8 字节。
             let normalized = passphrase.precomposedStringWithCanonicalMapping  // NFC
-            let pwBytes = Array(normalized.utf8)
+            var pwBytes = Array(normalized.utf8)
             guard !pwBytes.isEmpty else { throw UcxError.decryptionError }
 
             // 输出长度：AEAD 32，CBC 64。
             let isCbc = (c.algo == UcxConstants.algoAes256Cbc)
             let dkLen = isCbc ? 64 : 32
 
-            let derived: [UInt8]
+            var derived: [UInt8]
             switch c.kdf {
             case UcxConstants.kdfArgon2id:
                 guard let p = c.argon2 else { throw UcxError.decryptionError }
@@ -277,14 +281,25 @@ enum Ucxe {
                 throw UcxError.decryptionError
             }
 
+            // 先清零口令字节（不再需要）。
+            zeroBytes(&pwBytes)
+
+            let result: [UInt8]
             if isCbc {
                 // enc_key = derived[0..32]，mac_key = derived[32..64]。
-                let encKey = Array(derived[0..<32])
-                let macKey = Array(derived[32..<64])
-                return try decryptCBC(c, encKey: encKey, macKey: macKey)
+                var encKey = Array(derived[0..<32])
+                var macKey = Array(derived[32..<64])
+                result = try decryptCBC(c, encKey: encKey, macKey: macKey)
+                // 清零 CBC 子密钥。
+                zeroBytes(&encKey)
+                zeroBytes(&macKey)
             } else {
-                return try decryptAEAD(c, key: Array(derived[0..<32]))
+                result = try decryptAEAD(c, key: Array(derived[0..<32]))
             }
+
+            // 清零派生密钥。
+            zeroBytes(&derived)
+            return result
         } catch let e as UcxError {
             if case .ioError = e { throw e }
             throw UcxError.decryptionError
@@ -338,6 +353,11 @@ enum Ucxe {
     }
 
     /// 分块 AEAD 解密（UCX-FORMAT §7.7）。
+    ///
+    /// 关键安全措施：chunk_aad = file_aad || u32_le(chunk_count)。
+    /// 将总分块数绑定到 AAD 中，防止攻击者通过删除末尾分块并篡改 chunk_count
+    /// 来截断密文而不被检测到（anti-truncation）。
+    /// 参考 Rust 实现：ucx-crypto/src/chunked.rs:135-140 build_chunk_aad()。
     private static func decryptChunked(_ c: UcxeContainer, key: [UInt8], aad: [UInt8]) throws -> [UInt8] {
         // 头部 IV 字段是 12 字节 base nonce。
         guard c.iv.count == 12 else { throw UcxError.decryptionError }
@@ -355,6 +375,17 @@ enum Ucxe {
         }
 
         let chunkCount = try readU32LE()
+
+        // [P0 anti-truncation] 构造 chunk_aad = file_aad || u32_le(chunk_count)。
+        // 将 chunk_count 的 4 字节小端表示追加到 file-level AAD，
+        // 使得每个分块的 AEAD 认证都绑定了总分块数。
+        let chunkCountU32 = UInt32(chunkCount)
+        var chunkAad = aad
+        chunkAad.append(UInt8(chunkCountU32 & 0xff))
+        chunkAad.append(UInt8((chunkCountU32 >> 8) & 0xff))
+        chunkAad.append(UInt8((chunkCountU32 >> 16) & 0xff))
+        chunkAad.append(UInt8((chunkCountU32 >> 24) & 0xff))
+
         var plaintext = [UInt8]()
         for i in 0..<chunkCount {
             let ctSize = try readU32LE()
@@ -370,7 +401,8 @@ enum Ucxe {
             nonce.append(UInt8((idx >> 8) & 0xff))
             nonce.append(UInt8(idx & 0xff))
 
-            let pt = try aeadOpen(algo: c.algo, key: key, nonce: nonce, ciphertext: ct, tag: tag, aad: aad)
+            // 使用 chunkAad（含 chunk_count）而非原始 aad。
+            let pt = try aeadOpen(algo: c.algo, key: key, nonce: nonce, ciphertext: ct, tag: tag, aad: chunkAad)
             plaintext.append(contentsOf: pt)
         }
         return plaintext
@@ -400,25 +432,54 @@ enum Ucxe {
     }
 
     /// 常量时间字节比较。
+    ///
+    /// [P1 constant-time] 当长度不同时，仍然遍历较短数组的长度进行 XOR，
+    /// 避免通过执行时间差异泄露长度信息。最后将长度不匹配标记为不等。
+    /// 虽然在当前协议中标签长度由算法固定（攻击者无法控制），
+    /// 但函数签名承诺常量时间语义，实现应兑现承诺。
     private static func constantTimeEquals(_ a: [UInt8], _ b: [UInt8]) -> Bool {
-        guard a.count == b.count else { return false }
+        let minLen = min(a.count, b.count)
         var diff: UInt8 = 0
-        for i in 0..<a.count {
+        // 遍历较短长度，对每个字节做 XOR 累积。
+        for i in 0..<minLen {
             diff |= a[i] ^ b[i]
+        }
+        // 长度不同 -> 设置 diff 非零。
+        if a.count != b.count {
+            diff |= 1
         }
         return diff == 0
     }
 
-    /// PKCS#7 去填充。
+    /// PKCS#7 去填充（常量时间验证）。
+    ///
+    /// [P2 constant-time-unpad] 使用常量时间逻辑验证 padding 字节，
+    /// 不在循环中提前返回。虽然 HMAC 验证在 CBC 解密前已以常量时间完成
+    ///（攻击者无法触达 padding 校验），但作为纵深防御仍改为常量时间。
     private static func pkcs7Unpad(_ data: [UInt8]) throws -> [UInt8] {
-        guard let pad = data.last, pad >= 1, pad <= 16, Int(pad) <= data.count else {
+        guard !data.isEmpty else { throw UcxError.decryptionError }
+        let pad = data[data.count - 1]
+        // pad 值必须在 1..16 范围内且不超过数据长度。
+        guard pad >= 1, pad <= 16, Int(pad) <= data.count else {
             throw UcxError.decryptionError
         }
         let padLen = Int(pad)
-        // 校验所有填充字节相等。
+        // 常量时间校验所有填充字节是否等于 pad。
+        var diff: UInt8 = 0
         for i in (data.count - padLen)..<data.count {
-            if data[i] != pad { throw UcxError.decryptionError }
+            diff |= data[i] ^ pad
         }
+        guard diff == 0 else { throw UcxError.decryptionError }
         return Array(data[0..<(data.count - padLen)])
+    }
+
+    /// Best-effort 内存清零，使用 withUnsafeMutableBufferPointer 绕过优化器的
+    /// 死存储消除（dead store elimination），减少密钥材料在内存中的残留时间。
+    private static func zeroBytes(_ bytes: inout [UInt8]) {
+        bytes.withUnsafeMutableBufferPointer { ptr in
+            for i in 0..<ptr.count {
+                ptr[i] = 0
+            }
+        }
     }
 }

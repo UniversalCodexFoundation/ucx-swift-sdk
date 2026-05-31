@@ -79,6 +79,8 @@ final class ConformanceTests: XCTestCase {
         XCTAssertEqual(result.signers.first?.subjectCn, "UCX Sample Signer")
         XCTAssertEqual(result.signers.first?.fingerprint,
                        "c7eda2f7b775e395c583c220ff171a7b22c1c0ce3c887b9a3db3d74c944219d0")
+        // [P1] 断言 certType 字段（来自 expected.json：signers[0].certType == "self-signed"）。
+        XCTAssertEqual(result.signers.first?.certType, "self-signed")
     }
 
     // ---- T6：verifySignatures（未签名）----
