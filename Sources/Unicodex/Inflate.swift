@@ -104,11 +104,14 @@ enum Inflate {
     // 动态块码长顺序。
     private static let codeLengthOrder: [Int] = [16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15]
 
+    /// 解压输出的最大字节数上限（512 MiB），防止 zip bomb 消耗过多内存。
+    private static let maxDecompressedSize = 512 * 1024 * 1024
+
     /// 解压 raw deflate 流；expectedSize 用于预分配（非强制）。
     static func inflate(_ input: [UInt8], expectedSize: Int) throws -> [UInt8] {
         var br = BitReader(input)
         var out = [UInt8]()
-        out.reserveCapacity(max(expectedSize, 64))
+        out.reserveCapacity(max(min(expectedSize, maxDecompressedSize), 64))
 
         var finalBlock = false
         while !finalBlock {
@@ -135,12 +138,21 @@ enum Inflate {
             throw UcxError.parseError("inflate: stored header EOF")
         }
         let len = Int(br.data[br.bytePos]) | (Int(br.data[br.bytePos + 1]) << 8)
+        let nlen = Int(br.data[br.bytePos + 2]) | (Int(br.data[br.bytePos + 3]) << 8)
+        // [SECURITY] RFC 1951：NLEN 是 LEN 的一补数，验证数据完整性。
+        guard nlen == (len ^ 0xFFFF) else {
+            throw UcxError.parseError("inflate: stored block NLEN complement mismatch")
+        }
         br.bytePos += 4   // 跳过 LEN(2) + NLEN(2)
         guard br.bytePos + len <= br.data.count else {
             throw UcxError.parseError("inflate: stored data EOF")
         }
         out.append(contentsOf: br.data[br.bytePos..<br.bytePos + len])
         br.bytePos += len
+        // [SECURITY] 解压大小限制：防止 zip bomb。
+        guard out.count <= maxDecompressedSize else {
+            throw UcxError.parseError("inflate: decompressed size exceeds limit")
+        }
     }
 
     /// 固定 Huffman 表（缓存）。
@@ -204,6 +216,10 @@ enum Inflate {
                 return  // 块结束。
             } else if sym < 256 {
                 out.append(UInt8(sym))
+                // [SECURITY] 解压大小限制：防止 zip bomb。
+                if out.count > maxDecompressedSize {
+                    throw UcxError.parseError("inflate: decompressed size exceeds limit")
+                }
             } else {
                 // 长度/距离对。
                 let lenIdx = sym - 257
@@ -223,6 +239,10 @@ enum Inflate {
                 let start = out.count - distance
                 for k in 0..<length {
                     out.append(out[start + k])
+                }
+                // [SECURITY] 解压大小限制：防止 zip bomb。
+                if out.count > maxDecompressedSize {
+                    throw UcxError.parseError("inflate: decompressed size exceeds limit")
                 }
             }
         }

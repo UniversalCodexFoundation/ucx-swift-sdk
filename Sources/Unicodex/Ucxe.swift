@@ -130,9 +130,10 @@ enum Ucxe {
             let par = try readU32LE()
             kdfParams = Array(data[start..<cursor])
             // 参数边界校验（UCX-FORMAT §8.1）。
+            // [SECURITY] ARGON2-BOUND：parallelism 不得超过 255（参考 Argon2 C 库 uint8 上限）。
             guard mem >= UcxConstants.argon2MinMemKib, mem <= UcxConstants.argon2MaxMemKib,
                   time >= UcxConstants.argon2MinTime, time <= UcxConstants.argon2MaxTime,
-                  par >= UcxConstants.argon2MinParallelism else {
+                  par >= UcxConstants.argon2MinParallelism, par <= 255 else {
                 throw UcxError.invalidFormat("UCXE: argon2 params out of range")
             }
             argon2 = Argon2Params(memoryKib: mem, timeCost: time, parallelism: par)
@@ -247,6 +248,10 @@ enum Ucxe {
             guard c.kdf != UcxConstants.kdfNone else { throw UcxError.decryptionError }
             // salt 必须恰好 16 字节（UCX-FORMAT §7.8）。
             guard c.salt.count == UcxConstants.saltLen else { throw UcxError.decryptionError }
+            // [SECURITY] UCX-FORMAT 7.7：CBC 模式永远不使用分块，拒绝非法组合。
+            if c.chunked && c.algo == UcxConstants.algoAes256Cbc {
+                throw UcxError.decryptionError
+            }
 
             // 口令做 NFC 归一化后取 UTF-8 字节。
             let normalized = passphrase.precomposedStringWithCanonicalMapping  // NFC
@@ -294,7 +299,10 @@ enum Ucxe {
                 zeroBytes(&encKey)
                 zeroBytes(&macKey)
             } else {
-                result = try decryptAEAD(c, key: Array(derived[0..<32]))
+                // [SECURITY] AEAD 密钥副本使用后清零，减少密钥材料内存残留。
+                var aeadKey = Array(derived[0..<32])
+                defer { zeroBytes(&aeadKey) }
+                result = try decryptAEAD(c, key: aeadKey)
             }
 
             // 清零派生密钥。
@@ -313,6 +321,10 @@ enum Ucxe {
     // -------------------------------------------------------------------------
 
     private static func decryptAEAD(_ c: UcxeContainer, key: [UInt8]) throws -> [UInt8] {
+        // [SECURITY] UCX-FORMAT 7.7：CBC 模式永远不使用分块，拒绝非法组合。
+        if c.chunked && c.algo == UcxConstants.algoAes256Cbc {
+            throw UcxError.decryptionError
+        }
         let aad = aeadAad(c)
         if c.chunked {
             return try decryptChunked(c, key: key, aad: aad)
@@ -375,6 +387,10 @@ enum Ucxe {
         }
 
         let chunkCount = try readU32LE()
+        // [SECURITY] CHUNK-COUNT-BOUND：限制最大分块数，防止 DoS。
+        // 合理上限：剩余数据 / 16（每个 chunk 至少有 16 字节 tag）或硬上限 16777216。
+        let maxChunks = min((stream.count - cursor) / 16, 16777216)
+        guard chunkCount >= 0, chunkCount <= maxChunks else { throw UcxError.decryptionError }
 
         // [P0 anti-truncation] 构造 chunk_aad = file_aad || u32_le(chunk_count)。
         // 将 chunk_count 的 4 字节小端表示追加到 file-level AAD，

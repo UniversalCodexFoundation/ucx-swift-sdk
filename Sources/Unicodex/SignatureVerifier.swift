@@ -113,7 +113,16 @@ enum SignatureVerifier {
         }
         let expectedManifestDigest = Base64.encode(Blake3.hash(manifestBytes))
         let sfDigest = extractSFField(sfText, key: "BLAKE3-Digest-Manifest")
-        let digestMatches = (sfDigest == expectedManifestDigest)
+        // [SECURITY] CT-DIGEST：使用常量时间比较防止时序侧信道，
+        // 先将字符串转换为 [UInt8] 再调用 constantTimeEquals。
+        let digestMatches: Bool
+        if let sfd = sfDigest {
+            let sfBytes = Array(sfd.utf8)
+            let expBytes = Array(expectedManifestDigest.utf8)
+            digestMatches = constantTimeEquals(sfBytes, expBytes)
+        } else {
+            digestMatches = false
+        }
 
         // 2) 解析 .EC blob。
         guard let ec = parseECBlob(ecBytes) else {
@@ -135,7 +144,8 @@ enum SignatureVerifier {
         if zip.hasEntry(pemName), let pemBytes = try? zip.readEntry(pemName),
            let pemText = String(bytes: pemBytes, encoding: .utf8) {
             if let pemDER = Pem.decode(pemText, label: "CERTIFICATE") {
-                pemMatch = (pemDER == ec.certDER)
+                // [SECURITY] CT-DIGEST：证书 DER 比较使用常量时间，防止时序侧信道。
+                pemMatch = constantTimeEquals(pemDER, ec.certDER)
             } else {
                 pemMatch = false
             }
@@ -197,7 +207,11 @@ enum SignatureVerifier {
         // 末尾 size_of_block（u64 LE，位于 magicStart-8）。
         let trailingSizeOffset = magicStart - 8
         let trailingSize = readU64LE(data, trailingSizeOffset)
-        let blockStart = cdOffset - 8 - Int(trailingSize)
+        // [SECURITY] trailingSize 可能超过 Int.max，使用 Int(exactly:) 防止截断崩溃。
+        guard let trailingSizeInt = Int(exactly: trailingSize) else {
+            return (true, false, [])
+        }
+        let blockStart = cdOffset - 8 - trailingSizeInt
         guard blockStart >= 0, blockStart < trailingSizeOffset else {
             return (true, false, [])
         }
@@ -212,10 +226,13 @@ enum SignatureVerifier {
         var p = blockStart + 8
         guard p + 8 <= data.count else { return (true, false, []) }
         let pairSize = readU64LE(data, p); p += 8
+        // [SECURITY] PAIRSIZE-GUARD：pairSize 必须 >= 4（含 pair_id），且不超过 Int.max。
+        guard pairSize >= 4 else { return (true, false, []) }
+        guard let pairSizeInt = Int(exactly: pairSize) else { return (true, false, []) }
         guard p + 4 <= data.count else { return (true, false, []) }
         let pairId = ZipReader.readU32(data, p); p += 4
         guard pairId == UcxConstants.l2PairId else { return (true, false, []) }
-        let signersDataLen = Int(pairSize) - 4
+        let signersDataLen = pairSizeInt - 4
         guard signersDataLen >= 0, p + signersDataLen <= data.count else { return (true, false, []) }
         let signersData = Array(data[p..<p + signersDataLen])
 
@@ -229,8 +246,8 @@ enum SignatureVerifier {
             return (true, false, [])
         }
 
-        // digest 比对。
-        let digestMatches = (signer.digest == topDigest)
+        // [SECURITY] CT-DIGEST：使用常量时间比较防止时序侧信道。
+        let digestMatches = constantTimeEquals(signer.digest, topDigest)
 
         // Ed25519 验签（对 signed_data）。
         let sigValid = ed25519Verify(publicKey: signer.publicKey, message: signer.signedData, signature: signer.signature)
@@ -437,5 +454,19 @@ enum SignatureVerifier {
             v |= UInt64(b[o + i]) << (8 * i)
         }
         return v
+    }
+
+    /// 常量时间字节比较（防时序侧信道）。
+    /// 与 Ucxe.constantTimeEquals 逻辑一致，在签名验证上下文中独立提供。
+    private static func constantTimeEquals(_ a: [UInt8], _ b: [UInt8]) -> Bool {
+        let minLen = min(a.count, b.count)
+        var diff: UInt8 = 0
+        for i in 0..<minLen {
+            diff |= a[i] ^ b[i]
+        }
+        if a.count != b.count {
+            diff |= 1
+        }
+        return diff == 0
     }
 }
