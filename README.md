@@ -1,8 +1,3 @@
-<!--
-  Unicodex Swift SDK README
-  语言：简体中文（技术名词保留英文）
--->
-
 [English](README_en.md) | 中文
 
 # Unicodex Swift SDK

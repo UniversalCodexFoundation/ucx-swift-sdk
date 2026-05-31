@@ -1,10 +1,5 @@
 English | [中文](README.md)
 
-<!--
-  Unicodex Swift SDK README
-  Language: English (technical terms preserved)
--->
-
 # Unicodex Swift SDK
 
 A **read-only reader** Swift implementation for `.ucx` novel containers: parse + integrity verification + Ed25519 two-layer signature verification (verify) + UCXE decryption (decrypt).
