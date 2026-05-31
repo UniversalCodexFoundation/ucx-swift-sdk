@@ -3,6 +3,8 @@
   语言：简体中文（技术名词保留英文）
 -->
 
+[English](README_en.md) | 中文
+
 # Unicodex Swift SDK
 
 `.ucx` 小说容器的 **只读阅读器** Swift 实现：解析（parse）+ 完整性校验（integrity）+ Ed25519 双层签名验证（verify）+ UCXE 解密（decrypt）。
