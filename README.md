@@ -149,4 +149,4 @@ if Unicodex.isUcxe(ucxeBytes) {
 
 ## 许可
 
-MIT OR Apache-2.0，详见 [`LICENSE`](LICENSE)。
+MIT，详见 [`LICENSE`](LICENSE)。

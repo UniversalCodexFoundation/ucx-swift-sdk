@@ -1,0 +1,73 @@
+# Unicodex Swift SDK -- CI Pipeline
+# Unicodex Swift SDK -- CI 持续集成流水线
+#
+# This workflow runs on every push/PR to main/master.
+# 本工作流在每次推送/PR 到 main/master 分支时运行。
+#
+# Jobs: build, test
+# 任务: 构建, 测试
+#
+# Note: Swift Package Manager requires macOS for Apple platform targets.
+# 注意: Swift Package Manager 在 Apple 平台目标下需要 macOS 环境。
+
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+# Minimal permissions -- read-only access to repository contents.
+# 最小权限 -- 仅读取仓库内容。
+permissions:
+  contents: read
+
+# Cancel redundant runs on the same ref (e.g. rapid pushes).
+# 取消同一 ref 上的冗余运行（例如快速连续推送）。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # -----------------------------------------------------------
+  # Build -- compile the Swift package and all targets.
+  # 构建 -- 编译 Swift 包及其所有目标。
+  # -----------------------------------------------------------
+  build:
+    name: Build
+    runs-on: macos-latest
+    steps:
+      # Checkout the repository.
+      # 检出仓库代码。
+      - uses: actions/checkout@v6
+
+      # Set up the Swift toolchain.
+      # 安装 Swift 工具链。
+      - uses: swift-actions/setup-swift@v2
+
+      # Build the Swift package in debug configuration.
+      # 以 debug 配置构建 Swift 包。
+      - name: Swift build
+        run: swift build
+
+  # -----------------------------------------------------------
+  # Test -- run the full test suite via Swift Package Manager.
+  # 测试 -- 通过 Swift Package Manager 运行完整测试套件。
+  # -----------------------------------------------------------
+  test:
+    name: Test
+    runs-on: macos-latest
+    steps:
+      # Checkout the repository.
+      # 检出仓库代码。
+      - uses: actions/checkout@v6
+
+      # Set up the Swift toolchain.
+      # 安装 Swift 工具链。
+      - uses: swift-actions/setup-swift@v2
+
+      # Run all tests defined in the package.
+      # 运行包中定义的所有测试。
+      - name: Swift test
+        run: swift test
